@@ -1,0 +1,45 @@
+From 8e622056df02840d6f0218674dcea2b92dc11ff4 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Mon, 21 Sep 2026 19:37:23 +0100
+Subject: [PATCH] jail/seccomp: load the low half of an argument on big-endian
+
+struct seccomp_data.args holds 64-bit values on every architecture, and a
+cBPF filter reads them 32 bits at a time. seccomp_check_filter() rewrites
+BPF_LD|BPF_W|BPF_ABS to BPF_LDX|BPF_W|BPF_ABS, which bpf_convert_filter()
+lowers to a native-endian load, so offsetof(args[x]) names the low half
+only on a little-endian host; on big-endian it names the high half.
+syscall_get_arguments() leaves that half zero for every 32-bit ABI and for
+o32 on a 64-bit kernel, so every argument comparison on a big-endian
+target tests a constant zero. A rule conditioned on arg == 0 then matches
+every value and one conditioned on anything else never matches, silently,
+with the filter loading and running as normal.
+
+Pick the offset by byte order, as samples/seccomp/bpf-helper.h does for
+LO_ARG().
+
+Fixes: f3c35632a105 ("jail: improve seccomp BPF generator")
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ jail/seccomp-bpf.h | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/jail/seccomp-bpf.h b/jail/seccomp-bpf.h
+index e6384db..64025db 100644
+--- a/jail/seccomp-bpf.h
++++ b/jail/seccomp-bpf.h
+@@ -62,7 +62,14 @@ struct seccomp_data {
+ 
+ #define syscall_nr (offsetof(struct seccomp_data, nr))
+ #define arch_nr (offsetof(struct seccomp_data, arch))
+-#define syscall_arg(x) (offsetof(struct seccomp_data, args[x]))
++
++#if __BYTE_ORDER == __LITTLE_ENDIAN
++# define syscall_arg(x) (offsetof(struct seccomp_data, args[x]))
++#elif __BYTE_ORDER == __BIG_ENDIAN
++# define syscall_arg(x) (offsetof(struct seccomp_data, args[x]) + sizeof(__u32))
++#else
++# error "unsupported byte order"
++#endif
+ 
+ #if defined(__aarch64__)
+ # define REG_SYSCALL	regs.regs[8]
